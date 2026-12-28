@@ -12,17 +12,122 @@ using namespace geode::prelude;
 static bool g_enabled = false;
 static double g_targetCPS = 1000.0;
 static std::string g_rawInput = "1000";
+static CCTextInputNode* g_activeNumericInput = nullptr;
+static constexpr int kHelperBarTag = 987654;
+
+class InputHelperHandler : public CCObject {
+public:
+    void onInsertE(CCObject*) {
+        if (!g_activeNumericInput) return;
+        std::string cur = g_activeNumericInput->getString();
+        g_activeNumericInput->setString(cur + "e");
+    }
+
+    void onInsertINF(CCObject*) {
+        if (!g_activeNumericInput) return;
+        g_activeNumericInput->setString("inf");
+    }
+
+    void onInsertNaN(CCObject*) {
+        if (!g_activeNumericInput) return;
+        g_activeNumericInput->setString("nan");
+    }
+
+    void onHideBar(CCObject*) {
+        if (auto scene = CCScene::get()) {
+            scene->removeChildByTag(kHelperBarTag);
+        }
+    }
+};
+
+static InputHelperHandler* getHelperHandler() {
+    static auto* handler = new InputHelperHandler();
+    return handler;
+}
+
+static void showHelperBar() {
+    auto scene = CCScene::get();
+    if (!scene) return;
+
+    scene->removeChildByTag(kHelperBarTag);
+
+    auto winSize = CCDirector::sharedDirector()->getWinSize();
+    auto menu = CCMenu::create();
+    menu->setPosition({winSize.width / 2.f, winSize.height - 22.f});
+    menu->setTag(kHelperBarTag);
+
+    auto handler = getHelperHandler();
+
+    auto sprE = ButtonSprite::create("E", "goldFont.fnt", "GJ_button_01.png", 0.55f);
+    auto btnE = CCMenuItemSpriteExtra::create(sprE, handler, menu_selector(InputHelperHandler::onInsertE));
+    btnE->setPosition({-48.f, 0.f});
+
+    auto sprInf = ButtonSprite::create("INF", "goldFont.fnt", "GJ_button_01.png", 0.55f);
+    auto btnInf = CCMenuItemSpriteExtra::create(sprInf, handler, menu_selector(InputHelperHandler::onInsertINF));
+    btnInf->setPosition({0.f, 0.f});
+
+    auto sprNan = ButtonSprite::create("NaN", "goldFont.fnt", "GJ_button_01.png", 0.55f);
+    auto btnNan = CCMenuItemSpriteExtra::create(sprNan, handler, menu_selector(InputHelperHandler::onInsertNaN));
+    btnNan->setPosition({48.f, 0.f});
+
+    menu->addChild(btnE);
+    menu->addChild(btnInf);
+    menu->addChild(btnNan);
+
+    scene->addChild(menu, 10000);
+}
+
+static void scheduleHideHelperBar() {
+    auto scene = CCScene::get();
+    if (!scene) return;
+    if (auto bar = scene->getChildByTag(kHelperBarTag)) {
+        bar->stopAllActions();
+        bar->runAction(CCSequence::create(
+            CCDelayTime::create(0.15f),
+            CCCallFunc::create(getHelperHandler(), callfunc_selector(InputHelperHandler::onHideBar)),
+            nullptr
+        ));
+    }
+}
 
 class $modify(GlobalNumericInput, CCTextInputNode) {
+    struct Fields {
+        bool m_isNumeric = false;
+        CCTextInputNode* m_self = nullptr;
+
+        ~Fields() {
+            if (g_activeNumericInput == m_self) {
+                g_activeNumericInput = nullptr;
+                scheduleHideHelperBar();
+            }
+        }
+    };
+
     void setAllowedChars(std::string filter) {
+        m_fields->m_self = this;
         if (!filter.empty() && filter.find_first_of("0123456789") != std::string::npos) {
-            for (char c : std::string("ENAIFenaif")) {
+            m_fields->m_isNumeric = true;
+            for (char c : std::string("ENAIFenaif+-")) {
                 if (filter.find(c) == std::string::npos) {
                     filter.push_back(c);
                 }
             }
         }
         CCTextInputNode::setAllowedChars(filter);
+    }
+
+    void onClickTrackNode(bool selected) {
+        m_fields->m_self = this;
+        CCTextInputNode::onClickTrackNode(selected);
+
+        if (m_fields->m_isNumeric) {
+            if (selected) {
+                g_activeNumericInput = this;
+                showHelperBar();
+            } else if (g_activeNumericInput == this) {
+                scheduleHideHelperBar();
+            }
+        }
     }
 };
 
