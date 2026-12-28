@@ -124,12 +124,11 @@ class $modify(MyGameLayer, GJBaseGameLayer) {
                 int safeClicks = std::min(clicksToDo, 500);
 
                 for (int i = 0; i < safeClicks; ++i) {
-                    this->pushButton(1, true);
-                    this->releaseButton(1, true);
+                    this->handleButton(true, 1, true);
+                    this->handleButton(false, 1, true);
                 }
             }
         }
         GJBaseGameLayer::update(dt);
     }
 };
-
