@@ -306,3 +306,4 @@ class $modify(MyGameLayer, GJBaseGameLayer) {
         GJBaseGameLayer::update(dt);
     }
 };
+
