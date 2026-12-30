@@ -2,6 +2,8 @@
 #include <Geode/modify/CCTextInputNode.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PauseLayer.hpp>
+#include <Geode/modify/SelectFontLayer.hpp>
+#include <Geode/modify/TextGameObject.hpp>
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -128,6 +130,27 @@ class $modify(GlobalNumericInput, CCTextInputNode) {
                 scheduleHideHelperBar();
             }
         }
+    }
+};
+
+// Обход лимита 61 шрифта в окне выбора шрифта редактора
+class $modify(UnlimitedFontSelect, SelectFontLayer) {
+    void onChangeFont(CCObject* sender) {
+        int tag = sender ? sender->getTag() : 0;
+
+        // В SelectFontLayer стрелка "вперёд" имеет tag == 1, стрелка "назад" имеет tag == -1 (или 0)
+        // Обходим стандартное зацикливание на 0..60, чтобы можно было уходить за 61 (Gold Pusab и др.)
+        if (tag == 1) {
+            m_font++;
+            this->updateFontLabel();
+            return;
+        } else if (tag == -1 || tag == 0) {
+            m_font--;
+            this->updateFontLabel();
+            return;
+        }
+
+        SelectFontLayer::onChangeFont(sender);
     }
 };
 
