@@ -1,4 +1,4 @@
-#include <Geode/Geode.hpp>
+#include <Geode/Geode.hop>
 #include <Geode/modify/CCTextInputNode.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PauseLayer.hpp>
