@@ -1,8 +1,10 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/CCTextInputNode.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
+#include <Geode/modify/LevelTools.hpp>
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/SelectFontLayer.hpp>
+#include <Geode/modify/TextGameObject.hpp>
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -132,17 +134,51 @@ class $modify(GlobalNumericInput, CCTextInputNode) {
     }
 };
 
+// Подставляем системные шрифты после 60-го индекса (61: Gold Pusab, 62: Green Pusab, 63: Chat Font)
+class $modify(SystemFontTools, LevelTools) {
+    static gd::string getFontFile(int fontID) {
+        switch (fontID) {
+            case 61: return "goldFont.fnt";
+            case 62: return "bigFont.fnt";
+            case 63: return "chatFont.fnt";
+            default: return LevelTools::getFontFile(fontID);
+        }
+    }
+};
+
+// Окрашиваем 62-й шрифт в фирменный зелёный оттенок (Green Pusab) при обновлении текстового объекта
+class $modify(SystemTextObject, TextGameObject) {
+    void updateTextObject(gd::string text, bool p1) {
+        TextGameObject::updateTextObject(text, p1);
+
+        if (m_fontIndex == 62) {
+            this->setColor({114, 255, 114});
+        }
+    }
+};
+
+// Снимаем лимит в SelectFontLayer и для настроек уровня, и для отдельного текстового объекта
 class $modify(UnlimitedFontSelect, SelectFontLayer) {
     void onChangeFont(CCObject* sender) {
         int tag = sender ? sender->getTag() : 0;
+        int delta = (tag == 1) ? 1 : -1;
+
+        if (m_textObject) {
+            int cur = m_textObject->m_fontIndex + delta;
+            if (cur < 0) cur = 63;
+            if (cur > 63) cur = 0;
+
+            m_textObject->m_fontIndex = cur;
+            m_textObject->updateTextObject(m_textObject->m_text, false);
+            this->updateFontLabel();
+            return;
+        }
 
         if (m_editorLayer && m_editorLayer->m_levelSettings) {
-            int cur = m_editorLayer->m_levelSettings->m_fontIndex;
-            if (tag == 1) {
-                cur++;
-            } else {
-                cur--;
-            }
+            int cur = m_editorLayer->m_levelSettings->m_fontIndex + delta;
+            if (cur < 0) cur = 63;
+            if (cur > 63) cur = 0;
+
             m_editorLayer->m_levelSettings->m_fontIndex = cur;
             this->updateFontLabel();
             return;
