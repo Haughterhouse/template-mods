@@ -3,6 +3,7 @@
 #include <Geode/modify/EditorPauseLayer.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/GameManager.hpp>
+#include <Geode/modify/LevelEditorLayer.hpp>
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/TextGameObject.hpp>
 #include <algorithm>
@@ -17,6 +18,7 @@ static double g_targetCPS = 1000.0;
 static std::string g_rawInput = "1000";
 static CCTextInputNode* g_activeNumericInput = nullptr;
 static constexpr int kHelperBarTag = 987654;
+static int g_customSystemFont = 0; // 0 = стандартный, 61 = Gold, 62 = Green, 63 = Chat
 
 class InputHelperHandler : public CCObject {
 public:
@@ -134,32 +136,52 @@ class $modify(GlobalNumericInput, CCTextInputNode) {
     }
 };
 
-// Подставляем системные шрифты после 60-го индекса и не даём GameManager::loadFont обрезать индекс
+// Перехватываем updateLevelFont, чтобы игра НЕ сбрасывала >60 обратно в 60
+class $modify(SystemEditorLayer, LevelEditorLayer) {
+    void updateLevelFont(int index) {
+        if (g_customSystemFont >= 61 && g_customSystemFont <= 63) {
+            index = g_customSystemFont;
+        }
+        if (index >= 61 && index <= 63) {
+            if (m_levelSettings) {
+                m_levelSettings->m_fontIndex = index;
+            }
+            if (m_objectLayer) {
+                for (auto* child : CCArrayExt<CCNode*>(m_objectLayer->getChildren())) {
+                    if (auto* textObj = typeinfo_cast<TextGameObject*>(child)) {
+                        textObj->updateTextObject(textObj->m_text, false);
+                    }
+                }
+            }
+            return;
+        }
+        LevelEditorLayer::updateLevelFont(index);
+    }
+};
+
 class $modify(SystemFontManager, GameManager) {
     char const* getFontFile(int index) {
-        switch (index) {
+        int effective = (g_customSystemFont >= 61 && g_customSystemFont <= 63) ? g_customSystemFont : index;
+        switch (effective) {
             case 61: return "goldFont.fnt";
             case 62: return "bigFont.fnt";
             case 63: return "chatFont.fnt";
             default: return GameManager::getFontFile(index);
         }
     }
-
-    void loadFont(int index) {
-        if (index >= 61 && index <= 63) {
-            m_loadedFont = index;
-            return;
-        }
-        GameManager::loadFont(index);
-    }
 };
 
-// Если выбран 62-й шрифт (Green Pusab), красим сам TextGameObject в фирменный зелёный цвет
 class $modify(SystemTextObject, TextGameObject) {
     void updateTextObject(std::string text, bool p1) {
         TextGameObject::updateTextObject(text, p1);
-        if (GameManager::get()->m_loadedFont == 62) {
-            this->setColor({90, 255, 90});
+        if (g_customSystemFont >= 61 && g_customSystemFont <= 63) {
+            const char* fnt = GameManager::get()->getFontFile(g_customSystemFont);
+            if (fnt && fnt[0] != '\0') {
+                this->setFntFile(fnt);
+            }
+            if (g_customSystemFont == 62) {
+                this->setColor({90, 255, 90});
+            }
         }
     }
 };
@@ -201,8 +223,7 @@ protected:
 
     void onPickFont(CCObject* sender) {
         int fontID = sender ? sender->getTag() : 61;
-
-        GameManager::get()->loadFont(fontID);
+        g_customSystemFont = fontID;
 
         if (auto* editor = LevelEditorLayer::get()) {
             editor->updateLevelFont(fontID);
