@@ -1,9 +1,8 @@
-#include <Geode/Geode.hop>
+#include <Geode/Geode.hpp>
 #include <Geode/modify/CCTextInputNode.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/SelectFontLayer.hpp>
-#include <Geode/modify/TextGameObject.hpp>
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -133,24 +132,55 @@ class $modify(GlobalNumericInput, CCTextInputNode) {
     }
 };
 
-// Обход лимита 61 шрифта в окне выбора шрифта редактора
 class $modify(UnlimitedFontSelect, SelectFontLayer) {
+    struct Fields {
+        int m_currentFont = 0;
+        CCLabelBMFont* m_fontLabel = nullptr;
+    };
+
+    bool init(LevelEditorLayer* editor) {
+        if (!SelectFontLayer::init(editor)) return false;
+
+        if (m_mainLayer) {
+            for (auto* child : CCArrayExt<CCNode*>(m_mainLayer->getChildren())) {
+                if (auto* lbl = typeinfo_cast<CCLabelBMFont*>(child)) {
+                    std::string text = lbl->getString();
+                    if (text.rfind("Font ", 0) == 0) {
+                        m_fields->m_fontLabel = lbl;
+                        m_fields->m_currentFont = std::atoi(text.c_str() + 5);
+                        break;
+                    }
+                }
+            }
+        }
+        return true;
+    }
+
     void onChangeFont(CCObject* sender) {
         int tag = sender ? sender->getTag() : 0;
 
-        // В SelectFontLayer стрелка "вперёд" имеет tag == 1, стрелка "назад" имеет tag == -1 (или 0)
-        // Обходим стандартное зацикливание на 0..60, чтобы можно было уходить за 61 (Gold Pusab и др.)
         if (tag == 1) {
-            m_font++;
-            this->updateFontLabel();
-            return;
-        } else if (tag == -1 || tag == 0) {
-            m_font--;
-            this->updateFontLabel();
-            return;
+            m_fields->m_currentFont++;
+        } else {
+            m_fields->m_currentFont--;
         }
 
-        SelectFontLayer::onChangeFont(sender);
+        int target = m_fields->m_currentFont;
+
+        if (m_fields->m_fontLabel) {
+            m_fields->m_fontLabel->setString(fmt::format("Font {}", target).c_str());
+        }
+
+        if (auto* editor = LevelEditorLayer::get()) {
+            if (auto* objs = editor->getSelectedObjects()) {
+                for (auto* obj : CCArrayExt<GameObject*>(objs)) {
+                    if (auto* textObj = typeinfo_cast<TextGameObject*>(obj)) {
+                        textObj->updateTextObject(textObj->m_text, false);
+                    }
+                }
+            }
+            editor->updateFont(target);
+        }
     }
 };
 
@@ -306,5 +336,3 @@ class $modify(MyGameLayer, GJBaseGameLayer) {
         GJBaseGameLayer::update(dt);
     }
 };
-
-
