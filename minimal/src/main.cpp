@@ -1,9 +1,9 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/CCTextInputNode.hpp>
+#include <Geode/modify/EditorPauseLayer.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/GameManager.hpp>
 #include <Geode/modify/PauseLayer.hpp>
-#include <Geode/modify/SelectFontLayer.hpp>
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -145,18 +145,48 @@ class $modify(SystemFontManager, GameManager) {
     }
 };
 
-// Добавляем кнопки 61, 62, 63 прямо в список SelectFontLayer (и для настроек уровня, и для текста)
-class $modify(UnlimitedFontSelect, SelectFontLayer) {
-    void onCustomFont(CCObject* sender) {
+class CustomFontPopup : public geode::Popup {
+protected:
+    bool init() override {
+        if (!Popup::init(280.f, 150.f)) return false;
+
+        this->setTitle("System Fonts (61 - 63)");
+        auto winSize = m_mainLayer->getContentSize();
+
+        auto menu = CCMenu::create();
+        menu->setPosition({winSize.width / 2.f, winSize.height / 2.f - 10.f});
+
+        auto spr61 = ButtonSprite::create("61: Gold", "goldFont.fnt", "GJ_button_01.png", 0.65f);
+        auto btn61 = CCMenuItemSpriteExtra::create(spr61, this, menu_selector(CustomFontPopup::onPickFont));
+        btn61->setTag(61);
+        btn61->setPosition({-85.f, 0.f});
+
+        auto spr62 = ButtonSprite::create("62: Green", "bigFont.fnt", "GJ_button_01.png", 0.65f);
+        spr62->setColor({90, 255, 90});
+        auto btn62 = CCMenuItemSpriteExtra::create(spr62, this, menu_selector(CustomFontPopup::onPickFont));
+        btn62->setTag(62);
+        btn62->setPosition({0.f, 0.f});
+
+        auto spr63 = ButtonSprite::create("63: Chat", "chatFont.fnt", "GJ_button_01.png", 0.75f);
+        auto btn63 = CCMenuItemSpriteExtra::create(spr63, this, menu_selector(CustomFontPopup::onPickFont));
+        btn63->setTag(63);
+        btn63->setPosition({85.f, 0.f});
+
+        menu->addChild(btn61);
+        menu->addChild(btn62);
+        menu->addChild(btn63);
+        m_mainLayer->addChild(menu);
+
+        return true;
+    }
+
+    void onPickFont(CCObject* sender) {
         int fontID = sender ? sender->getTag() : 61;
 
-        // Если окно открыто из настроек уровня (Шестерёнка -> FONT)
-        if (m_editorLayer && m_editorLayer->m_levelSettings) {
-            m_editorLayer->m_levelSettings->m_fontIndex = fontID;
-        }
-
-        // Если в редакторе выделены текстовые объекты — применяем шрифт напрямую к ним
         if (auto* editor = LevelEditorLayer::get()) {
+            if (editor->m_levelSettings) {
+                editor->m_levelSettings->m_fontIndex = fontID;
+            }
             if (auto* editorUI = editor->m_editorUI) {
                 if (auto* objs = editorUI->getSelectedObjects()) {
                     const char* fnt = GameManager::get()->getFontFile(fontID);
@@ -181,50 +211,47 @@ class $modify(UnlimitedFontSelect, SelectFontLayer) {
         }
 
         Notification::create(
-            fmt::format("Font {} selected", fontID),
+            fmt::format("Applied Font {}", fontID),
             NotificationIcon::Success
         )->show();
 
-        this->keyBackClicked();
+        this->onClose(nullptr);
     }
 
-    bool init(LevelEditorLayer* editor) {
-        if (!SelectFontLayer::init(editor)) return false;
-
-        auto winSize = CCDirector::sharedDirector()->getWinSize();
-        auto menu = CCMenu::create();
-        menu->setPosition({winSize.width / 2.f, 24.f});
-
-        // Кнопка 61: Gold Pusab
-        auto spr61 = ButtonSprite::create("61: Gold", "goldFont.fnt", "GJ_button_01.png", 0.55f);
-        auto btn61 = CCMenuItemSpriteExtra::create(spr61, this, menu_selector(UnlimitedFontSelect::onCustomFont));
-        btn61->setTag(61);
-        btn61->setPosition({-95.f, 0.f});
-
-        // Кнопка 62: Green Pusab
-        auto spr62 = ButtonSprite::create("62: Green", "bigFont.fnt", "GJ_button_01.png", 0.55f);
-        spr62->setColor({90, 255, 90});
-        auto btn62 = CCMenuItemSpriteExtra::create(spr62, this, menu_selector(UnlimitedFontSelect::onCustomFont));
-        btn62->setTag(62);
-        btn62->setPosition({0.f, 0.f});
-
-        // Кнопка 63: Chat Font
-        auto spr63 = ButtonSprite::create("63: Chat", "chatFont.fnt", "GJ_button_01.png", 0.65f);
-        auto btn63 = CCMenuItemSpriteExtra::create(spr63, this, menu_selector(UnlimitedFontSelect::onCustomFont));
-        btn63->setTag(63);
-        btn63->setPosition({95.f, 0.f});
-
-        menu->addChild(btn61);
-        menu->addChild(btn62);
-        menu->addChild(btn63);
-
-        if (m_mainLayer) {
-            m_mainLayer->addChild(menu, 100);
-        } else {
-            this->addChild(menu, 100);
+public:
+    static CustomFontPopup* create() {
+        auto ret = new CustomFontPopup();
+        if (ret->init()) {
+            ret->autorelease();
+            return ret;
         }
+        delete ret;
+        return nullptr;
+    }
+};
+
+// Кнопка "Fonts 61+" прямо в меню паузы РЕДАКТОРА (EditorPauseLayer)
+class $modify(MyEditorPauseLayer, EditorPauseLayer) {
+    bool init(LevelEditorLayer* editor) {
+        if (!EditorPauseLayer::init(editor)) return false;
+
+        auto spr = ButtonSprite::create("Fonts 61+", "goldFont.fnt", "GJ_button_01.png", 0.65f);
+        auto btn = CCMenuItemSpriteExtra::create(
+            spr,
+            this,
+            menu_selector(MyEditorPauseLayer::onOpenFonts)
+        );
+
+        auto menu = CCMenu::create();
+        menu->setPosition({55.f, 40.f});
+        menu->addChild(btn);
+        this->addChild(menu, 100);
 
         return true;
+    }
+
+    void onOpenFonts(CCObject*) {
+        CustomFontPopup::create()->show();
     }
 };
 
