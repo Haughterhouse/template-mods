@@ -176,11 +176,15 @@ class $modify(SystemTextObject, TextGameObject) {
         TextGameObject::updateTextObject(text, p1);
         if (g_customSystemFont >= 61 && g_customSystemFont <= 63) {
             const char* fnt = GameManager::get()->getFontFile(g_customSystemFont);
-            if (fnt && fnt[0] != '\0') {
-                this->setFntFile(fnt);
-            }
-            if (g_customSystemFont == 62) {
-                this->setColor({90, 255, 90});
+            for (auto* sub : CCArrayExt<CCNode*>(this->getChildren())) {
+                if (auto* bm = typeinfo_cast<CCLabelBMFont*>(sub)) {
+                    if (fnt && fnt[0] != '\0') {
+                        bm->setFntFile(fnt);
+                    }
+                    if (g_customSystemFont == 62) {
+                        bm->setColor({90, 255, 90});
+                    }
+                }
             }
         }
     }
