@@ -133,59 +133,22 @@ class $modify(GlobalNumericInput, CCTextInputNode) {
 };
 
 class $modify(UnlimitedFontSelect, SelectFontLayer) {
-    struct Fields {
-        int m_currentFont = 0;
-        CCLabelBMFont* m_fontLabel = nullptr;
-    };
-
-    bool init(LevelEditorLayer* editor) {
-        if (!SelectFontLayer::init(editor)) return false;
-
-        if (m_mainLayer) {
-            for (auto* child : CCArrayExt<CCNode*>(m_mainLayer->getChildren())) {
-                if (auto* lbl = typeinfo_cast<CCLabelBMFont*>(child)) {
-                    std::string text = lbl->getString();
-                    if (text.rfind("Font ", 0) == 0) {
-                        m_fields->m_fontLabel = lbl;
-                        m_fields->m_currentFont = std::atoi(text.c_str() + 5);
-                        break;
-                    }
-                }
-            }
-        }
-        return true;
-    }
-
     void onChangeFont(CCObject* sender) {
         int tag = sender ? sender->getTag() : 0;
 
-        if (tag == 1) {
-            m_fields->m_currentFont++;
-        } else {
-            m_fields->m_currentFont--;
-        }
-
-        int target = m_fields->m_currentFont;
-
-        if (m_fields->m_fontLabel) {
-            m_fields->m_fontLabel->setString(fmt::format("Font {}", target).c_str());
-        }
-
-        if (auto* editor = LevelEditorLayer::get()) {
-            editor->updateObjectLabel(nullptr);
-            if (auto* editorUI = editor->m_editorUI) {
-                if (auto* objs = editorUI->getSelectedObjects()) {
-                    for (auto* obj : CCArrayExt<GameObject*>(objs)) {
-                        if (auto* textObj = typeinfo_cast<TextGameObject*>(obj)) {
-                            std::string fnt = target <= 0
-                                ? "bigFont.fnt"
-                                : fmt::format("gjFont{:02}.fnt", target);
-                            textObj->setFntFile(fnt.c_str());
-                        }
-                    }
-                }
+        if (m_editorLayer && m_editorLayer->m_levelSettings) {
+            int cur = m_editorLayer->m_levelSettings->m_fontIndex;
+            if (tag == 1) {
+                cur++;
+            } else {
+                cur--;
             }
+            m_editorLayer->m_levelSettings->m_fontIndex = cur;
+            this->updateFontLabel();
+            return;
         }
+
+        SelectFontLayer::onChangeFont(sender);
     }
 };
 
