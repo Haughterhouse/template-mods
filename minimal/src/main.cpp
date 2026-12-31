@@ -1,10 +1,9 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/CCTextInputNode.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
-#include <Geode/modify/LevelTools.hpp>
+#include <Geode/modify/GameManager.hpp>
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/SelectFontLayer.hpp>
-#include <Geode/modify/TextGameObject.hpp>
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -134,46 +133,29 @@ class $modify(GlobalNumericInput, CCTextInputNode) {
     }
 };
 
-// Подставляем системные шрифты после 60-го индекса (61: Gold Pusab, 62: Green Pusab, 63: Chat Font)
-class $modify(SystemFontTools, LevelTools) {
-    static gd::string getFontFile(int fontID) {
-        switch (fontID) {
+// Подставляем системные шрифты в GameManager::getFontFile после 60-го индекса
+class $modify(SystemFontManager, GameManager) {
+    char const* getFontFile(int index) {
+        switch (index) {
             case 61: return "goldFont.fnt";
             case 62: return "bigFont.fnt";
             case 63: return "chatFont.fnt";
-            default: return LevelTools::getFontFile(fontID);
+            default: return GameManager::getFontFile(index);
         }
     }
 };
 
-// Окрашиваем 62-й шрифт в фирменный зелёный оттенок (Green Pusab) при обновлении текстового объекта
-class $modify(SystemTextObject, TextGameObject) {
-    void updateTextObject(gd::string text, bool p1) {
-        TextGameObject::updateTextObject(text, p1);
-
-        if (m_fontIndex == 62) {
-            this->setColor({114, 255, 114});
-        }
-    }
-};
-
-// Снимаем лимит в SelectFontLayer и для настроек уровня, и для отдельного текстового объекта
 class $modify(UnlimitedFontSelect, SelectFontLayer) {
+    struct Fields {
+        int m_objFont = 0;
+        bool m_initialized = false;
+    };
+
     void onChangeFont(CCObject* sender) {
         int tag = sender ? sender->getTag() : 0;
         int delta = (tag == 1) ? 1 : -1;
 
-        if (m_textObject) {
-            int cur = m_textObject->m_fontIndex + delta;
-            if (cur < 0) cur = 63;
-            if (cur > 63) cur = 0;
-
-            m_textObject->m_fontIndex = cur;
-            m_textObject->updateTextObject(m_textObject->m_text, false);
-            this->updateFontLabel();
-            return;
-        }
-
+        // Режим настроек уровня (Шестерёнка -> Select Font)
         if (m_editorLayer && m_editorLayer->m_levelSettings) {
             int cur = m_editorLayer->m_levelSettings->m_fontIndex + delta;
             if (cur < 0) cur = 63;
@@ -182,6 +164,64 @@ class $modify(UnlimitedFontSelect, SelectFontLayer) {
             m_editorLayer->m_levelSettings->m_fontIndex = cur;
             this->updateFontLabel();
             return;
+        }
+
+        // Режим редактирования текстового объекта (Edit Object -> Select Font)
+        if (auto* editor = LevelEditorLayer::get()) {
+            if (auto* editorUI = editor->m_editorUI) {
+                if (auto* objs = editorUI->getSelectedObjects()) {
+                    if (!m_fields->m_initialized) {
+                        m_fields->m_initialized = true;
+                        if (m_mainLayer) {
+                            for (auto* child : CCArrayExt<CCNode*>(m_mainLayer->getChildren())) {
+                                if (auto* lbl = typeinfo_cast<CCLabelBMFont*>(child)) {
+                                    std::string s = lbl->getString();
+                                    if (s.rfind("Font ", 0) == 0) {
+                                        m_fields->m_objFont = std::atoi(s.c_str() + 5);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    int cur = m_fields->m_objFont + delta;
+                    if (cur < 0) cur = 63;
+                    if (cur > 63) cur = 0;
+                    m_fields->m_objFont = cur;
+
+                    const char* fnt = GameManager::get()->getFontFile(cur);
+                    for (auto* obj : CCArrayExt<GameObject*>(objs)) {
+                        if (auto* textObj = typeinfo_cast<TextGameObject*>(obj)) {
+                            if (fnt && fnt[0] != '\0') {
+                                textObj->setFntFile(fnt);
+                            }
+                            if (cur == 62) {
+                                textObj->setColor({90, 255, 90});
+                            }
+                        }
+                    }
+
+                    if (m_mainLayer) {
+                        for (auto* child : CCArrayExt<CCNode*>(m_mainLayer->getChildren())) {
+                            if (auto* lbl = typeinfo_cast<CCLabelBMFont*>(child)) {
+                                std::string s = lbl->getString();
+                                if (s.rfind("Font ", 0) == 0) {
+                                    lbl->setString(fmt::format("Font {}", cur).c_str());
+                                } else if (fnt && fnt[0] != '\0') {
+                                    lbl->setFntFile(fnt);
+                                    if (cur == 62) {
+                                        lbl->setColor({90, 255, 90});
+                                    } else {
+                                        lbl->setColor({255, 255, 255});
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    return;
+                }
+            }
         }
 
         SelectFontLayer::onChangeFont(sender);
