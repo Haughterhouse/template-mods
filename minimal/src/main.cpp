@@ -133,7 +133,7 @@ class $modify(GlobalNumericInput, CCTextInputNode) {
     }
 };
 
-// Подставляем системные шрифты в GameManager::getFontFile после 60-го индекса
+// Подставляем системные шрифты после 60-го индекса (61 = Gold Pusab, 62 = Green Pusab, 63 = Chat Font)
 class $modify(SystemFontManager, GameManager) {
     char const* getFontFile(int index) {
         switch (index) {
@@ -145,52 +145,21 @@ class $modify(SystemFontManager, GameManager) {
     }
 };
 
+// Добавляем кнопки 61, 62, 63 прямо в список SelectFontLayer (и для настроек уровня, и для текста)
 class $modify(UnlimitedFontSelect, SelectFontLayer) {
-    struct Fields {
-        int m_objFont = 0;
-        bool m_initialized = false;
-    };
+    void onCustomFont(CCObject* sender) {
+        int fontID = sender ? sender->getTag() : 61;
 
-    void onChangeFont(CCObject* sender) {
-        int tag = sender ? sender->getTag() : 0;
-        int delta = (tag == 1) ? 1 : -1;
-
-        // Режим настроек уровня (Шестерёнка -> Select Font)
+        // Если окно открыто из настроек уровня (Шестерёнка -> FONT)
         if (m_editorLayer && m_editorLayer->m_levelSettings) {
-            int cur = m_editorLayer->m_levelSettings->m_fontIndex + delta;
-            if (cur < 0) cur = 63;
-            if (cur > 63) cur = 0;
-
-            m_editorLayer->m_levelSettings->m_fontIndex = cur;
-            this->updateFontLabel();
-            return;
+            m_editorLayer->m_levelSettings->m_fontIndex = fontID;
         }
 
-        // Режим редактирования текстового объекта (Edit Object -> Select Font)
+        // Если в редакторе выделены текстовые объекты — применяем шрифт напрямую к ним
         if (auto* editor = LevelEditorLayer::get()) {
             if (auto* editorUI = editor->m_editorUI) {
                 if (auto* objs = editorUI->getSelectedObjects()) {
-                    if (!m_fields->m_initialized) {
-                        m_fields->m_initialized = true;
-                        if (m_mainLayer) {
-                            for (auto* child : CCArrayExt<CCNode*>(m_mainLayer->getChildren())) {
-                                if (auto* lbl = typeinfo_cast<CCLabelBMFont*>(child)) {
-                                    std::string s = lbl->getString();
-                                    if (s.rfind("Font ", 0) == 0) {
-                                        m_fields->m_objFont = std::atoi(s.c_str() + 5);
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-
-                    int cur = m_fields->m_objFont + delta;
-                    if (cur < 0) cur = 63;
-                    if (cur > 63) cur = 0;
-                    m_fields->m_objFont = cur;
-
-                    const char* fnt = GameManager::get()->getFontFile(cur);
+                    const char* fnt = GameManager::get()->getFontFile(fontID);
                     for (auto* obj : CCArrayExt<GameObject*>(objs)) {
                         if (auto* textObj = typeinfo_cast<TextGameObject*>(obj)) {
                             for (auto* sub : CCArrayExt<CCNode*>(textObj->getChildren())) {
@@ -198,7 +167,7 @@ class $modify(UnlimitedFontSelect, SelectFontLayer) {
                                     if (fnt && fnt[0] != '\0') {
                                         bm->setFntFile(fnt);
                                     }
-                                    if (cur == 62) {
+                                    if (fontID == 62) {
                                         bm->setColor({90, 255, 90});
                                     } else {
                                         bm->setColor({255, 255, 255});
@@ -207,30 +176,55 @@ class $modify(UnlimitedFontSelect, SelectFontLayer) {
                             }
                         }
                     }
-
-                    if (m_mainLayer) {
-                        for (auto* child : CCArrayExt<CCNode*>(m_mainLayer->getChildren())) {
-                            if (auto* lbl = typeinfo_cast<CCLabelBMFont*>(child)) {
-                                std::string s = lbl->getString();
-                                if (s.rfind("Font ", 0) == 0) {
-                                    lbl->setString(fmt::format("Font {}", cur).c_str());
-                                } else if (fnt && fnt[0] != '\0') {
-                                    lbl->setFntFile(fnt);
-                                    if (cur == 62) {
-                                        lbl->setColor({90, 255, 90});
-                                    } else {
-                                        lbl->setColor({255, 255, 255});
-                                    }
-                                }
-                            }
-                        }
-                    }
-                    return;
                 }
             }
         }
 
-        SelectFontLayer::onChangeFont(sender);
+        Notification::create(
+            fmt::format("Font {} selected", fontID),
+            NotificationIcon::Success
+        )->show();
+
+        this->keyBackClicked();
+    }
+
+    bool init(LevelEditorLayer* editor) {
+        if (!SelectFontLayer::init(editor)) return false;
+
+        auto winSize = CCDirector::sharedDirector()->getWinSize();
+        auto menu = CCMenu::create();
+        menu->setPosition({winSize.width / 2.f, 24.f});
+
+        // Кнопка 61: Gold Pusab
+        auto spr61 = ButtonSprite::create("61: Gold", "goldFont.fnt", "GJ_button_01.png", 0.55f);
+        auto btn61 = CCMenuItemSpriteExtra::create(spr61, this, menu_selector(UnlimitedFontSelect::onCustomFont));
+        btn61->setTag(61);
+        btn61->setPosition({-95.f, 0.f});
+
+        // Кнопка 62: Green Pusab
+        auto spr62 = ButtonSprite::create("62: Green", "bigFont.fnt", "GJ_button_01.png", 0.55f);
+        spr62->setColor({90, 255, 90});
+        auto btn62 = CCMenuItemSpriteExtra::create(spr62, this, menu_selector(UnlimitedFontSelect::onCustomFont));
+        btn62->setTag(62);
+        btn62->setPosition({0.f, 0.f});
+
+        // Кнопка 63: Chat Font
+        auto spr63 = ButtonSprite::create("63: Chat", "chatFont.fnt", "GJ_button_01.png", 0.65f);
+        auto btn63 = CCMenuItemSpriteExtra::create(spr63, this, menu_selector(UnlimitedFontSelect::onCustomFont));
+        btn63->setTag(63);
+        btn63->setPosition({95.f, 0.f});
+
+        menu->addChild(btn61);
+        menu->addChild(btn62);
+        menu->addChild(btn63);
+
+        if (m_mainLayer) {
+            m_mainLayer->addChild(menu, 100);
+        } else {
+            this->addChild(menu, 100);
+        }
+
+        return true;
     }
 };
 
