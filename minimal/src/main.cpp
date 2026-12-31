@@ -134,7 +134,7 @@ class $modify(GlobalNumericInput, CCTextInputNode) {
     }
 };
 
-// Подставляем системные шрифты после 60-го индекса (61 = Gold Pusab, 62 = Green Pusab, 63 = Chat Font)
+// Подставляем системные шрифты после 60-го индекса и не даём GameManager::loadFont обрезать индекс
 class $modify(SystemFontManager, GameManager) {
     char const* getFontFile(int index) {
         switch (index) {
@@ -144,36 +144,22 @@ class $modify(SystemFontManager, GameManager) {
             default: return GameManager::getFontFile(index);
         }
     }
+
+    void loadFont(int index) {
+        if (index >= 61 && index <= 63) {
+            m_loadedFont = index;
+            return;
+        }
+        GameManager::loadFont(index);
+    }
 };
 
-// Перехватываем обновление TextGameObject через стандартный std::string (без gd::)
+// Если выбран 62-й шрифт (Green Pusab), красим сам TextGameObject в фирменный зелёный цвет
 class $modify(SystemTextObject, TextGameObject) {
     void updateTextObject(std::string text, bool p1) {
         TextGameObject::updateTextObject(text, p1);
-
-        int fontID = 0;
-        if (auto* editor = LevelEditorLayer::get()) {
-            if (editor->m_levelSettings) {
-                fontID = editor->m_levelSettings->m_fontIndex;
-            }
-        } else if (auto* gjbgl = GJBaseGameLayer::get()) {
-            if (gjbgl->m_levelSettings) {
-                fontID = gjbgl->m_levelSettings->m_fontIndex;
-            }
-        }
-
-        if (fontID >= 61 && fontID <= 63) {
-            const char* fnt = GameManager::get()->getFontFile(fontID);
-            for (auto* sub : CCArrayExt<CCNode*>(this->getChildren())) {
-                if (auto* bm = typeinfo_cast<CCLabelBMFont*>(sub)) {
-                    if (fnt && fnt[0] != '\0') {
-                        bm->setFntFile(fnt);
-                    }
-                    if (fontID == 62) {
-                        bm->setColor({90, 255, 90});
-                    }
-                }
-            }
+        if (GameManager::get()->m_loadedFont == 62) {
+            this->setColor({90, 255, 90});
         }
     }
 };
@@ -216,19 +202,10 @@ protected:
     void onPickFont(CCObject* sender) {
         int fontID = sender ? sender->getTag() : 61;
 
+        GameManager::get()->loadFont(fontID);
+
         if (auto* editor = LevelEditorLayer::get()) {
-            if (editor->m_levelSettings) {
-                editor->m_levelSettings->m_fontIndex = fontID;
-            }
-            if (auto* editorUI = editor->m_editorUI) {
-                if (auto* objs = editorUI->getSelectedObjects()) {
-                    for (auto* obj : CCArrayExt<GameObject*>(objs)) {
-                        if (auto* textObj = typeinfo_cast<TextGameObject*>(obj)) {
-                            textObj->updateTextObject(textObj->m_text, false);
-                        }
-                    }
-                }
-            }
+            editor->updateLevelFont(fontID);
         }
 
         Notification::create(
