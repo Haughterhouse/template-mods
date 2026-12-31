@@ -172,12 +172,15 @@ class $modify(UnlimitedFontSelect, SelectFontLayer) {
         }
 
         if (auto* editor = LevelEditorLayer::get()) {
+            editor->updateObjectLabel(nullptr);
             if (auto* editorUI = editor->m_editorUI) {
                 if (auto* objs = editorUI->getSelectedObjects()) {
                     for (auto* obj : CCArrayExt<GameObject*>(objs)) {
                         if (auto* textObj = typeinfo_cast<TextGameObject*>(obj)) {
-                            textObj->m_fontIndex = target;
-                            textObj->updateTextObject(textObj->m_text, false);
+                            std::string fnt = target <= 0
+                                ? "bigFont.fnt"
+                                : fmt::format("gjFont{:02}.fnt", target);
+                            textObj->setFntFile(fnt.c_str());
                         }
                     }
                 }
