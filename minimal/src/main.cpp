@@ -193,11 +193,17 @@ class $modify(UnlimitedFontSelect, SelectFontLayer) {
                     const char* fnt = GameManager::get()->getFontFile(cur);
                     for (auto* obj : CCArrayExt<GameObject*>(objs)) {
                         if (auto* textObj = typeinfo_cast<TextGameObject*>(obj)) {
-                            if (fnt && fnt[0] != '\0') {
-                                textObj->setFntFile(fnt);
-                            }
-                            if (cur == 62) {
-                                textObj->setColor({90, 255, 90});
+                            for (auto* sub : CCArrayExt<CCNode*>(textObj->getChildren())) {
+                                if (auto* bm = typeinfo_cast<CCLabelBMFont*>(sub)) {
+                                    if (fnt && fnt[0] != '\0') {
+                                        bm->setFntFile(fnt);
+                                    }
+                                    if (cur == 62) {
+                                        bm->setColor({90, 255, 90});
+                                    } else {
+                                        bm->setColor({255, 255, 255});
+                                    }
+                                }
                             }
                         }
                     }
