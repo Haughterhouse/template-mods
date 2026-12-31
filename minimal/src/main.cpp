@@ -4,6 +4,7 @@
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/GameManager.hpp>
 #include <Geode/modify/PauseLayer.hpp>
+#include <Geode/modify/TextGameObject.hpp>
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
@@ -145,6 +146,34 @@ class $modify(SystemFontManager, GameManager) {
     }
 };
 
+// Перехватываем обновление TextGameObject, чтобы сам объект применял системный шрифт после установки m_levelSettings->m_fontIndex
+class $modify(SystemTextObject, TextGameObject) {
+    void updateTextObject(gd::string text, bool p1) {
+        TextGameObject::updateTextObject(text, p1);
+
+        int fontID = 0;
+        if (auto* editor = LevelEditorLayer::get()) {
+            if (editor->m_levelSettings) {
+                fontID = editor->m_levelSettings->m_fontIndex;
+            }
+        } else if (auto* gjbgl = GJBaseGameLayer::get()) {
+            if (gjbgl->m_levelSettings) {
+                fontID = gjbgl->m_levelSettings->m_fontIndex;
+            }
+        }
+
+        if (fontID >= 61 && fontID <= 63) {
+            const char* fnt = GameManager::get()->getFontFile(fontID);
+            if (fnt && fnt[0] != '\0') {
+                this->setFntFile(fnt);
+            }
+            if (fontID == 62) {
+                this->setColor({90, 255, 90});
+            }
+        }
+    }
+};
+
 class CustomFontPopup : public geode::Popup {
 protected:
     bool init() override {
@@ -189,21 +218,9 @@ protected:
             }
             if (auto* editorUI = editor->m_editorUI) {
                 if (auto* objs = editorUI->getSelectedObjects()) {
-                    const char* fnt = GameManager::get()->getFontFile(fontID);
                     for (auto* obj : CCArrayExt<GameObject*>(objs)) {
                         if (auto* textObj = typeinfo_cast<TextGameObject*>(obj)) {
-                            for (auto* sub : CCArrayExt<CCNode*>(textObj->getChildren())) {
-                                if (auto* bm = typeinfo_cast<CCLabelBMFont*>(sub)) {
-                                    if (fnt && fnt[0] != '\0') {
-                                        bm->setFntFile(fnt);
-                                    }
-                                    if (fontID == 62) {
-                                        bm->setColor({90, 255, 90});
-                                    } else {
-                                        bm->setColor({255, 255, 255});
-                                    }
-                                }
-                            }
+                            textObj->updateTextObject(textObj->m_text, false);
                         }
                     }
                 }
@@ -230,7 +247,6 @@ public:
     }
 };
 
-// Кнопка "Fonts 61+" прямо в меню паузы РЕДАКТОРА (EditorPauseLayer)
 class $modify(MyEditorPauseLayer, EditorPauseLayer) {
     bool init(LevelEditorLayer* editor) {
         if (!EditorPauseLayer::init(editor)) return false;
