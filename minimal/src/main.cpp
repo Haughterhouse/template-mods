@@ -146,9 +146,9 @@ class $modify(SystemFontManager, GameManager) {
     }
 };
 
-// Перехватываем обновление TextGameObject, чтобы сам объект применял системный шрифт после установки m_levelSettings->m_fontIndex
+// Перехватываем обновление TextGameObject через стандартный std::string (без gd::)
 class $modify(SystemTextObject, TextGameObject) {
-    void updateTextObject(gd::string text, bool p1) {
+    void updateTextObject(std::string text, bool p1) {
         TextGameObject::updateTextObject(text, p1);
 
         int fontID = 0;
@@ -164,11 +164,15 @@ class $modify(SystemTextObject, TextGameObject) {
 
         if (fontID >= 61 && fontID <= 63) {
             const char* fnt = GameManager::get()->getFontFile(fontID);
-            if (fnt && fnt[0] != '\0') {
-                this->setFntFile(fnt);
-            }
-            if (fontID == 62) {
-                this->setColor({90, 255, 90});
+            for (auto* sub : CCArrayExt<CCNode*>(this->getChildren())) {
+                if (auto* bm = typeinfo_cast<CCLabelBMFont*>(sub)) {
+                    if (fnt && fnt[0] != '\0') {
+                        bm->setFntFile(fnt);
+                    }
+                    if (fontID == 62) {
+                        bm->setColor({90, 255, 90});
+                    }
+                }
             }
         }
     }
