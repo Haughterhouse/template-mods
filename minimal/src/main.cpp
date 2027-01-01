@@ -4,6 +4,7 @@
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/GameManager.hpp>
 #include <Geode/modify/LevelEditorLayer.hpp>
+#include <Geode/modify/LevelSearchLayer.hpp>
 #include <Geode/modify/PauseLayer.hpp>
 #include <Geode/modify/TextGameObject.hpp>
 #include <algorithm>
@@ -176,15 +177,11 @@ class $modify(SystemTextObject, TextGameObject) {
         TextGameObject::updateTextObject(text, p1);
         if (g_customSystemFont >= 61 && g_customSystemFont <= 63) {
             const char* fnt = GameManager::get()->getFontFile(g_customSystemFont);
-            for (auto* sub : CCArrayExt<CCNode*>(this->getChildren())) {
-                if (auto* bm = typeinfo_cast<CCLabelBMFont*>(sub)) {
-                    if (fnt && fnt[0] != '\0') {
-                        bm->setFntFile(fnt);
-                    }
-                    if (g_customSystemFont == 62) {
-                        bm->setColor({90, 255, 90});
-                    }
-                }
+            if (fnt && fnt[0] != '�') {
+                this->setFntFile(fnt);
+            }
+            if (g_customSystemFont == 62) {
+                this->setColor({90, 255, 90});
             }
         }
     }
@@ -274,6 +271,109 @@ class $modify(MyEditorPauseLayer, EditorPauseLayer) {
 
     void onOpenFonts(CCObject*) {
         CustomFontPopup::create()->show();
+    }
+};
+
+// Окно отправки комментария на любой Level ID
+class AnyIDCommentPopup : public geode::Popup {
+protected:
+    TextInput* m_idInput = nullptr;
+    TextInput* m_commentInput = nullptr;
+
+    bool init() override {
+        if (!Popup::init(300.f, 190.f)) return false;
+
+        this->setTitle("Comment on Any ID");
+        auto winSize = m_mainLayer->getContentSize();
+
+        m_idInput = TextInput::create(160.f, "Level ID (e.g. 23, -1)");
+        m_idInput->setFilter("0123456789-");
+        m_idInput->setString("23");
+        m_idInput->setPosition({winSize.width / 2.f, winSize.height / 2.f + 35.f});
+        m_mainLayer->addChild(m_idInput);
+
+        m_commentInput = TextInput::create(250.f, "Comment text...");
+        m_commentInput->setMaxCharCount(100);
+        m_commentInput->setPosition({winSize.width / 2.f, winSize.height / 2.f - 5.f});
+        m_mainLayer->addChild(m_commentInput);
+
+        auto sendSpr = ButtonSprite::create("Post", "goldFont.fnt", "GJ_button_01.png", 0.8f);
+        auto sendBtn = CCMenuItemSpriteExtra::create(
+            sendSpr,
+            this,
+            menu_selector(AnyIDCommentPopup::onPostComment)
+        );
+        sendBtn->setPosition({winSize.width / 2.f, 28.f});
+
+        auto menu = CCMenu::create();
+        menu->setPosition({0.f, 0.f});
+        menu->addChild(sendBtn);
+        m_mainLayer->addChild(menu);
+
+        return true;
+    }
+
+    void onPostComment(CCObject*) {
+        std::string idStr = m_idInput->getString();
+        std::string text = m_commentInput->getString();
+
+        if (idStr.empty() || text.empty()) {
+            Notification::create("Enter both ID and text!", NotificationIcon::Error)->show();
+            return;
+        }
+
+        char* endPtr = nullptr;
+        long parsedID = std::strtol(idStr.c_str(), &endPtr, 10);
+        if (endPtr == idStr.c_str()) {
+            Notification::create("Invalid Level ID!", NotificationIcon::Error)->show();
+            return;
+        }
+
+        int levelID = static_cast<int>(parsedID);
+
+        if (auto* glm = GameLevelManager::sharedState()) {
+            glm->uploadLevelComment(levelID, text, 0);
+            Notification::create(
+                fmt::format("Sent comment to ID {}", levelID),
+                NotificationIcon::Success
+            )->show();
+        }
+    }
+
+public:
+    static AnyIDCommentPopup* create() {
+        auto ret = new AnyIDCommentPopup();
+        if (ret->init()) {
+            ret->autorelease();
+            return ret;
+        }
+        delete ret;
+        return nullptr;
+    }
+};
+
+// Кнопка "Comment" в меню поиска (LevelSearchLayer)
+class $modify(MySearchLayer, LevelSearchLayer) {
+    bool init(int type) {
+        if (!LevelSearchLayer::init(type)) return false;
+
+        auto commentSpr = ButtonSprite::create("Comment", "goldFont.fnt", "GJ_button_01.png", 0.6f);
+        auto commentBtn = CCMenuItemSpriteExtra::create(
+            commentSpr,
+            this,
+            menu_selector(MySearchLayer::onOpenComment)
+        );
+
+        auto menu = CCMenu::create();
+        menu->setPosition({60.f, 28.f});
+        menu->addChild(commentBtn);
+        this->addChild(menu, 100);
+
+        return true;
+    }
+
+    void onOpenComment(CCObject*) {
+        AnyIDCommentPopup::create()->show();
     }
 };
 
