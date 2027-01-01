@@ -177,8 +177,10 @@ class $modify(SystemTextObject, TextGameObject) {
         TextGameObject::updateTextObject(text, p1);
         if (g_customSystemFont >= 61 && g_customSystemFont <= 63) {
             const char* fnt = GameManager::get()->getFontFile(g_customSystemFont);
-            if (fnt && fnt[0] != '�') {
-                this->setFntFile(fnt);
+            if (fnt && fnt[0] != '\0') {
+                if (auto* label = this->getChildByType<CCLabelBMFont>(0)) {
+                    label->setFntFile(fnt);
+                }
             }
             if (g_customSystemFont == 62) {
                 this->setColor({90, 255, 90});
