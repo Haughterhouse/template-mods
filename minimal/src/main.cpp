@@ -2,6 +2,7 @@
 #include <Geode/modify/CCTextInputNode.hpp>
 #include <Geode/modify/EditorPauseLayer.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
+#include <Geode/modify/GameLevelManager.hpp>
 #include <Geode/modify/GameManager.hpp>
 #include <Geode/modify/LevelEditorLayer.hpp>
 #include <Geode/modify/LevelSearchLayer.hpp>
@@ -20,6 +21,11 @@ static std::string g_rawInput = "1000";
 static CCTextInputNode* g_activeNumericInput = nullptr;
 static constexpr int kHelperBarTag = 987654;
 static int g_customSystemFont = 0; // 0 = стандартный, 61 = Gold, 62 = Green, 63 = Chat
+
+// Настройки выкладывания уровня
+static bool g_overrideUpload = false;
+static int g_customGameVersion = 22;
+static int g_customPassword = 1; // 0 = запрет, 1 = без пароля, 1XXXXXX = пароль XXXXXX
 
 class InputHelperHandler : public CCObject {
 public:
@@ -252,6 +258,140 @@ public:
     }
 };
 
+// Окно настройки версии игры и пароля при публикации уровня
+class PublishSettingsPopup : public geode::Popup {
+protected:
+    TextInput* m_versionInput = nullptr;
+    TextInput* m_passInput = nullptr;
+    CCMenuItemToggler* m_toggle = nullptr;
+
+    bool init() override {
+        if (!Popup::init(300.f, 200.f)) return false;
+
+        this->setTitle("Publish Override");
+        auto winSize = m_mainLayer->getContentSize();
+
+        auto verLabel = CCLabelBMFont::create("Game Ver (e.g. 21, 22):", "bigFont.fnt");
+        verLabel->setScale(0.35f);
+        verLabel->setPosition({winSize.width / 2.f - 55.f, winSize.height / 2.f + 42.f});
+        m_mainLayer->addChild(verLabel);
+
+        m_versionInput = TextInput::create(95.f, "22");
+        m_versionInput->setFilter("0123456789-");
+        m_versionInput->setString(numToString(g_customGameVersion));
+        m_versionInput->setPosition({winSize.width / 2.f + 75.f, winSize.height / 2.f + 42.f});
+        m_mainLayer->addChild(m_versionInput);
+
+        auto passLabel = CCLabelBMFont::create("Pass (0=No, 1=Free):", "bigFont.fnt");
+        passLabel->setScale(0.35f);
+        passLabel->setPosition({winSize.width / 2.f - 55.f, winSize.height / 2.f + 6.f});
+        m_mainLayer->addChild(passLabel);
+
+        m_passInput = TextInput::create(95.f, "0 / 1 / 123456");
+        m_passInput->setFilter("0123456789");
+
+        if (g_customPassword > 1000000) {
+            m_passInput->setString(numToString(g_customPassword - 1000000));
+        } else {
+            m_passInput->setString(numToString(g_customPassword));
+        }
+        m_passInput->setPosition({winSize.width / 2.f + 75.f, winSize.height / 2.f + 6.f});
+        m_mainLayer->addChild(m_passInput);
+
+        m_toggle = CCMenuItemToggler::createWithStandardSprites(
+            this,
+            menu_selector(PublishSettingsPopup::onToggle),
+            0.75f
+        );
+        m_toggle->toggle(g_overrideUpload);
+        m_toggle->setPosition({winSize.width / 2.f - 45.f, winSize.height / 2.f - 32.f});
+
+        auto toggleLabel = CCLabelBMFont::create("Enable", "bigFont.fnt");
+        toggleLabel->setScale(0.45f);
+        toggleLabel->setPosition({winSize.width / 2.f + 15.f, winSize.height / 2.f - 32.f});
+        m_mainLayer->addChild(toggleLabel);
+
+        auto saveSpr = ButtonSprite::create("Save", "goldFont.fnt", "GJ_button_01.png", 0.75f);
+        auto saveBtn = CCMenuItemSpriteExtra::create(
+            saveSpr,
+            this,
+            menu_selector(PublishSettingsPopup::onSave)
+        );
+        saveBtn->setPosition({winSize.width / 2.f, 26.f});
+
+        auto menu = CCMenu::create();
+        menu->setPosition({0.f, 0.f});
+        menu->addChild(m_toggle);
+        menu->addChild(saveBtn);
+        m_mainLayer->addChild(menu);
+
+        return true;
+    }
+
+    void onToggle(CCObject*) {
+        g_overrideUpload = !g_overrideUpload;
+    }
+
+    void onSave(CCObject*) {
+        std::string verStr = m_versionInput->getString();
+        std::string passStr = m_passInput->getString();
+
+        char* endPtr = nullptr;
+        long ver = std::strtol(verStr.c_str(), &endPtr, 10);
+        if (endPtr != verStr.c_str()) {
+            g_customGameVersion = static_cast<int>(ver);
+        }
+
+        long pass = std::strtol(passStr.c_str(), &endPtr, 10);
+        if (endPtr != passStr.c_str()) {
+            if (pass == 0 || pass == 1) {
+                g_customPassword = static_cast<int>(pass);
+            } else if (pass >= 1000 && pass <= 999999) {
+                // В GD пароль от 4 до 6 цифр хранится с ведущей единицей: 1XXXXXX
+                g_customPassword = 1000000 + static_cast<int>(pass);
+            } else {
+                g_customPassword = static_cast<int>(pass);
+            }
+        }
+
+        if (auto* editor = LevelEditorLayer::get()) {
+            if (editor->m_level && g_overrideUpload) {
+                editor->m_level->m_gameVersion = g_customGameVersion;
+                editor->m_level->m_password = g_customPassword;
+            }
+        }
+
+        Notification::create(
+            fmt::format("Ver: {}, RawPass: {}", g_customGameVersion, g_customPassword),
+            NotificationIcon::Success
+        )->show();
+
+        this->onClose(nullptr);
+    }
+
+public:
+    static PublishSettingsPopup* create() {
+        auto ret = new PublishSettingsPopup();
+        if (ret->init()) {
+            ret->autorelease();
+            return ret;
+        }
+        delete ret;
+        return nullptr;
+    }
+};
+
+// Перехватываем загрузку уровня на сервер и применяем версию и пароль
+class $modify(CustomUploadManager, GameLevelManager) {
+    void uploadLevel(GJGameLevel* level) {
+        if (g_overrideUpload && level) {
+            level->m_gameVersion = g_customGameVersion;
+            level->m_password = g_customPassword;
+        }
+        GameLevelManager::uploadLevel(level);
+    }
+};
+
 class $modify(MyEditorPauseLayer, EditorPauseLayer) {
     bool init(LevelEditorLayer* editor) {
         if (!EditorPauseLayer::init(editor)) return false;
@@ -262,10 +402,20 @@ class $modify(MyEditorPauseLayer, EditorPauseLayer) {
             this,
             menu_selector(MyEditorPauseLayer::onOpenFonts)
         );
+        btn->setPosition({0.f, 0.f});
+
+        auto pubSpr = ButtonSprite::create("Publish", "goldFont.fnt", "GJ_button_01.png", 0.65f);
+        auto pubBtn = CCMenuItemSpriteExtra::create(
+            pubSpr,
+            this,
+            menu_selector(MyEditorPauseLayer::onOpenPublish)
+        );
+        pubBtn->setPosition({0.f, 34.f});
 
         auto menu = CCMenu::create();
         menu->setPosition({55.f, 40.f});
         menu->addChild(btn);
+        menu->addChild(pubBtn);
         this->addChild(menu, 100);
 
         return true;
@@ -273,6 +423,10 @@ class $modify(MyEditorPauseLayer, EditorPauseLayer) {
 
     void onOpenFonts(CCObject*) {
         CustomFontPopup::create()->show();
+    }
+
+    void onOpenPublish(CCObject*) {
+        PublishSettingsPopup::create()->show();
     }
 };
 
