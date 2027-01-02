@@ -20,7 +20,10 @@ static double g_targetCPS = 1000.0;
 static std::string g_rawInput = "1000";
 static CCTextInputNode* g_activeNumericInput = nullptr;
 static constexpr int kHelperBarTag = 987654;
-static int g_customSystemFont = 0; // 0 = стандартный, 61 = Gold, 62 = Green, 63 = Chat
+
+// Раздельный флаг и ID шрифта, чтобы можно было тестить -1, -3 и любые другие числа
+static bool g_fontOverrideEnabled = false;
+static int g_customSystemFont = 61; // 61 = Gold, 62 = Green, 63 = Chat, любые другие (включая < 0) = багмайнинг
 
 // Настройки выкладывания уровня
 static bool g_overrideUpload = false;
@@ -143,13 +146,13 @@ class $modify(GlobalNumericInput, CCTextInputNode) {
     }
 };
 
-// Перехватываем updateLevelFont, чтобы игра НЕ сбрасывала >60 обратно в 60
+// Перехватываем updateLevelFont, чтобы игра НЕ сбрасывала любые нестандартные ID шрифтов (включая < 0 и > 59)
 class $modify(SystemEditorLayer, LevelEditorLayer) {
     void updateLevelFont(int index) {
-        if (g_customSystemFont >= 61 && g_customSystemFont <= 63) {
+        if (g_fontOverrideEnabled) {
             index = g_customSystemFont;
         }
-        if (index >= 61 && index <= 63) {
+        if (g_fontOverrideEnabled || index < 0 || index > 59) {
             if (m_levelSettings) {
                 m_levelSettings->m_fontIndex = index;
             }
@@ -168,12 +171,12 @@ class $modify(SystemEditorLayer, LevelEditorLayer) {
 
 class $modify(SystemFontManager, GameManager) {
     char const* getFontFile(int index) {
-        int effective = (g_customSystemFont >= 61 && g_customSystemFont <= 63) ? g_customSystemFont : index;
+        int effective = g_fontOverrideEnabled ? g_customSystemFont : index;
         switch (effective) {
             case 61: return "goldFont.fnt";
             case 62: return "bigFont.fnt";
             case 63: return "chatFont.fnt";
-            default: return GameManager::getFontFile(index);
+            default: return GameManager::getFontFile(effective);
         }
     }
 };
@@ -181,8 +184,9 @@ class $modify(SystemFontManager, GameManager) {
 class $modify(SystemTextObject, TextGameObject) {
     void updateTextObject(std::string text, bool p1) {
         TextGameObject::updateTextObject(text, p1);
-        if (g_customSystemFont >= 61 && g_customSystemFont <= 63) {
+        if (g_fontOverrideEnabled) {
             const char* fnt = GameManager::get()->getFontFile(g_customSystemFont);
+            // Защита от пустой строки или nullptr, чтобы Cocos2d не падал при отсутствии файла шрифта
             if (fnt && fnt[0] != '\0') {
                 if (auto* label = this->getChildByType<CCLabelBMFont>(0)) {
                     label->setFntFile(fnt);
@@ -197,52 +201,104 @@ class $modify(SystemTextObject, TextGameObject) {
 
 class CustomFontPopup : public geode::Popup {
 protected:
-    bool init() override {
-        if (!Popup::init(280.f, 150.f)) return false;
+    TextInput* m_fontInput = nullptr;
 
-        this->setTitle("System Fonts (61 - 63)");
+    bool init() override {
+        if (!Popup::init(290.f, 185.f)) return false;
+
+        this->setTitle("Custom Font ID");
         auto winSize = m_mainLayer->getContentSize();
 
         auto menu = CCMenu::create();
-        menu->setPosition({winSize.width / 2.f, winSize.height / 2.f - 10.f});
+        menu->setPosition({0.f, 0.f});
 
-        auto spr61 = ButtonSprite::create("61: Gold", "goldFont.fnt", "GJ_button_01.png", 0.65f);
+        // Быстрые кнопки для 61, 62, 63
+        auto spr61 = ButtonSprite::create("61: Gold", "goldFont.fnt", "GJ_button_01.png", 0.55f);
         auto btn61 = CCMenuItemSpriteExtra::create(spr61, this, menu_selector(CustomFontPopup::onPickFont));
         btn61->setTag(61);
-        btn61->setPosition({-85.f, 0.f});
+        btn61->setPosition({winSize.width / 2.f - 85.f, winSize.height / 2.f + 25.f});
 
-        auto spr62 = ButtonSprite::create("62: Green", "bigFont.fnt", "GJ_button_01.png", 0.65f);
+        auto spr62 = ButtonSprite::create("62: Green", "bigFont.fnt", "GJ_button_01.png", 0.55f);
         spr62->setColor({90, 255, 90});
         auto btn62 = CCMenuItemSpriteExtra::create(spr62, this, menu_selector(CustomFontPopup::onPickFont));
         btn62->setTag(62);
-        btn62->setPosition({0.f, 0.f});
+        btn62->setPosition({winSize.width / 2.f, winSize.height / 2.f + 25.f});
 
-        auto spr63 = ButtonSprite::create("63: Chat", "chatFont.fnt", "GJ_button_01.png", 0.75f);
+        auto spr63 = ButtonSprite::create("63: Chat", "chatFont.fnt", "GJ_button_01.png", 0.65f);
         auto btn63 = CCMenuItemSpriteExtra::create(spr63, this, menu_selector(CustomFontPopup::onPickFont));
         btn63->setTag(63);
-        btn63->setPosition({85.f, 0.f});
+        btn63->setPosition({winSize.width / 2.f + 85.f, winSize.height / 2.f + 25.f});
+
+        // Поле ручного ввода любого ID шрифта (включая -1, -3 и др.)
+        m_fontInput = TextInput::create(120.f, "Any Font ID");
+        m_fontInput->setFilter("0123456789-");
+        m_fontInput->setString(numToString(g_customSystemFont));
+        m_fontInput->setPosition({winSize.width / 2.f - 45.f, winSize.height / 2.f - 22.f});
+        m_mainLayer->addChild(m_fontInput);
+
+        auto applySpr = ButtonSprite::create("Set", "goldFont.fnt", "GJ_button_01.png", 0.65f);
+        auto applyBtn = CCMenuItemSpriteExtra::create(applySpr, this, menu_selector(CustomFontPopup::onApplyCustomID));
+        applyBtn->setPosition({winSize.width / 2.f + 55.f, winSize.height / 2.f - 22.f});
+
+        // Кнопка сброса перехвата
+        auto resetSpr = ButtonSprite::create("Reset", "bigFont.fnt", "GJ_button_06.png", 0.55f);
+        auto resetBtn = CCMenuItemSpriteExtra::create(resetSpr, this, menu_selector(CustomFontPopup::onResetFont));
+        resetBtn->setPosition({winSize.width / 2.f, 24.f});
 
         menu->addChild(btn61);
         menu->addChild(btn62);
         menu->addChild(btn63);
+        menu->addChild(applyBtn);
+        menu->addChild(resetBtn);
         m_mainLayer->addChild(menu);
 
         return true;
     }
 
-    void onPickFont(CCObject* sender) {
-        int fontID = sender ? sender->getTag() : 61;
+    void applyFontID(int fontID) {
+        g_fontOverrideEnabled = true;
         g_customSystemFont = fontID;
 
         if (auto* editor = LevelEditorLayer::get()) {
             editor->updateLevelFont(fontID);
         }
 
+        const char* resolved = GameManager::get()->getFontFile(fontID);
+        std::string fntName = (resolved && resolved[0] != '\0') ? resolved : "NULL/EMPTY";
+
         Notification::create(
-            fmt::format("Applied Font {}", fontID),
+            fmt::format("Font {} -> {}", fontID, fntName),
             NotificationIcon::Success
         )->show();
 
+        this->onClose(nullptr);
+    }
+
+    void onPickFont(CCObject* sender) {
+        int fontID = sender ? sender->getTag() : 61;
+        applyFontID(fontID);
+    }
+
+    void onApplyCustomID(CCObject*) {
+        std::string idStr = m_fontInput->getString();
+        char* endPtr = nullptr;
+        long parsed = std::strtol(idStr.c_str(), &endPtr, 10);
+
+        if (endPtr == idStr.c_str()) {
+            Notification::create("Enter a valid number!", NotificationIcon::Error)->show();
+            return;
+        }
+
+        applyFontID(static_cast<int>(parsed));
+    }
+
+    void onResetFont(CCObject*) {
+        g_fontOverrideEnabled = false;
+        g_customSystemFont = 0;
+        if (auto* editor = LevelEditorLayer::get()) {
+            editor->updateLevelFont(0);
+        }
+        Notification::create("Font override disabled", NotificationIcon::Info)->show();
         this->onClose(nullptr);
     }
 
