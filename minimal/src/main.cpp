@@ -1,6 +1,7 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/CCTextInputNode.hpp>
 #include <Geode/modify/CCTextureCache.hpp>
+#include <Geode/modify/CCSpriteFrameCache.hpp>
 #include <Geode/modify/EditorPauseLayer.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/GameLevelManager.hpp>
@@ -55,7 +56,17 @@ static std::string stripExtension(const std::string& name) {
     return name;
 }
 
-// Хук CCTextureCache для взаимной подмены двух атласов во всей игре
+static bool matchesAtlasName(const std::string& fullPath, const std::string& base) {
+    if (base.empty()) return false;
+    size_t pos = fullPath.find(base);
+    if (pos == std::string::npos) return false;
+    size_t after = pos + base.length();
+    if (after >= fullPath.length()) return true;
+    char nextChar = fullPath[after];
+    return (nextChar == '.' || nextChar == '-');
+}
+
+// Хук CCTextureCache для подмены имени файла при загрузке текстуры
 class $modify(GlobalAtlasSwapper, CCTextureCache) {
     CCTexture2D* addImage(const char* fileimage, bool bLightmap) {
         if (!g_atlasSwapEnabled || g_inAtlasHook || !fileimage || g_atlasA.empty() || g_atlasB.empty()) {
@@ -66,19 +77,10 @@ class $modify(GlobalAtlasSwapper, CCTextureCache) {
         std::string baseA = stripExtension(g_atlasA);
         std::string baseB = stripExtension(g_atlasB);
 
-        auto matchesAtlas = [](const std::string& fullPath, const std::string& base) -> bool {
-            size_t pos = fullPath.find(base);
-            if (pos == std::string::npos) return false;
-            size_t after = pos + base.length();
-            if (after >= fullPath.length()) return true;
-            char nextChar = fullPath[after];
-            return (nextChar == '.' || nextChar == '-');
-        };
-
         std::string swappedPath = path;
-        if (matchesAtlas(path, baseA)) {
+        if (matchesAtlasName(path, baseA)) {
             swappedPath = replaceSubstr(path, baseA, baseB);
-        } else if (matchesAtlas(path, baseB)) {
+        } else if (matchesAtlasName(path, baseB)) {
             swappedPath = replaceSubstr(path, baseB, baseA);
         }
 
@@ -93,36 +95,102 @@ class $modify(GlobalAtlasSwapper, CCTextureCache) {
     }
 };
 
-// Перезагрузка атласов в памяти для мгновенного применения свапа без перезапуска игры
-static void applyAtlasSwapLive() {
-    auto* cache = CCTextureCache::sharedTextureCache();
+// Хук CCSpriteFrameCache для подмены текстуры при загрузке .plist атласов
+class $modify(GlobalFrameSwapper, CCSpriteFrameCache) {
+    void addSpriteFramesWithFile(const char* pszPlist) {
+        if (!g_atlasSwapEnabled || g_inAtlasHook || !pszPlist || g_atlasA.empty() || g_atlasB.empty()) {
+            CCSpriteFrameCache::addSpriteFramesWithFile(pszPlist);
+            return;
+        }
+
+        std::string plistPath(pszPlist);
+        std::string baseA = stripExtension(g_atlasA);
+        std::string baseB = stripExtension(g_atlasB);
+
+        if (matchesAtlasName(plistPath, baseA)) {
+            g_inAtlasHook = true;
+            auto* texB = CCTextureCache::sharedTextureCache()->addImage(g_atlasB.c_str(), false);
+            if (texB) {
+                CCSpriteFrameCache::addSpriteFramesWithFile(pszPlist, texB);
+                g_inAtlasHook = false;
+                return;
+            }
+            g_inAtlasHook = false;
+        } else if (matchesAtlasName(plistPath, baseB)) {
+            g_inAtlasHook = true;
+            auto* texA = CCTextureCache::sharedTextureCache()->addImage(g_atlasA.c_str(), false);
+            if (texA) {
+                CCSpriteFrameCache::addSpriteFramesWithFile(pszPlist, texA);
+                g_inAtlasHook = false;
+                return;
+            }
+            g_inAtlasHook = false;
+        }
+
+        CCSpriteFrameCache::addSpriteFramesWithFile(pszPlist);
+    }
+};
+
+// Рекурсивный обход всех узлов сцены для мгновенной замены текстур в CCSpriteBatchNode и CCSprite
+static void swapNodeTexturesRecursive(CCNode* node, CCTexture2D* texA, CCTexture2D* texB) {
+    if (!node) return;
+
+    if (auto* batch = typeinfo_cast<CCSpriteBatchNode*>(node)) {
+        if (batch->getTexture() == texA) {
+            batch->setTexture(texB);
+        } else if (batch->getTexture() == texB) {
+            batch->setTexture(texA);
+        }
+    } else if (auto* sprite = typeinfo_cast<CCSprite*>(node)) {
+        if (!sprite->getBatchNode()) {
+            if (sprite->getTexture() == texA) {
+                sprite->setTexture(texB);
+            } else if (sprite->getTexture() == texB) {
+                sprite->setTexture(texA);
+            }
+        }
+    }
+
+    if (auto* children = node->getChildren()) {
+        for (auto* child : CCArrayExt<CCNode*>(children)) {
+            swapNodeTexturesRecursive(child, texA, texB);
+        }
+    }
+}
+
+// Живая перезагрузка атласов, кадров в CCSpriteFrameCache и батчей на текущей сцене
+static bool applyAtlasSwapLive() {
+    auto* texCache = CCTextureCache::sharedTextureCache();
     auto* frameCache = CCSpriteFrameCache::sharedSpriteFrameCache();
-    if (!cache) return;
+    if (!texCache || !frameCache) return false;
 
-    std::string suffixes[] = {".png", "-hd.png", "-uhd.png"};
-    std::string bases[] = {stripExtension(g_atlasA), stripExtension(g_atlasB)};
+    g_inAtlasHook = true;
+    CCTexture2D* realTexA = texCache->addImage(g_atlasA.c_str(), false);
+    CCTexture2D* realTexB = texCache->addImage(g_atlasB.c_str(), false);
+    g_inAtlasHook = false;
 
-    for (const auto& base : bases) {
-        if (base.empty()) continue;
-        for (const auto& suf : suffixes) {
-            std::string full = base + suf;
-            cache->removeTextureForKey(full.c_str());
-        }
+    if (!realTexA || !realTexB) {
+        return false;
     }
 
-    cache->addImage(g_atlasA.c_str(), false);
-    cache->addImage(g_atlasB.c_str(), false);
+    std::string plistA = stripExtension(g_atlasA) + ".plist";
+    std::string plistB = stripExtension(g_atlasB) + ".plist";
 
-    if (frameCache) {
-        std::string plistA = stripExtension(g_atlasA) + ".plist";
-        std::string plistB = stripExtension(g_atlasB) + ".plist";
-        if (auto* texA = cache->addImage(g_atlasA.c_str(), false)) {
-            frameCache->addSpriteFramesWithFile(plistA.c_str(), texA);
-        }
-        if (auto* texB = cache->addImage(g_atlasB.c_str(), false)) {
-            frameCache->addSpriteFramesWithFile(plistB.c_str(), texB);
-        }
+    g_inAtlasHook = true;
+    if (g_atlasSwapEnabled) {
+        frameCache->addSpriteFramesWithFile(plistA.c_str(), realTexB);
+        frameCache->addSpriteFramesWithFile(plistB.c_str(), realTexA);
+    } else {
+        frameCache->addSpriteFramesWithFile(plistA.c_str(), realTexA);
+        frameCache->addSpriteFramesWithFile(plistB.c_str(), realTexB);
     }
+    g_inAtlasHook = false;
+
+    if (auto* scene = CCDirector::sharedDirector()->getRunningScene()) {
+        swapNodeTexturesRecursive(scene, realTexA, realTexB);
+    }
+
+    return true;
 }
 
 class InputHelperHandler : public CCObject {
@@ -376,12 +444,19 @@ protected:
         g_atlasA = m_atlasAInput->getString();
         g_atlasB = m_atlasBInput->getString();
 
-        applyAtlasSwapLive();
+        bool ok = applyAtlasSwapLive();
+        if (!ok) {
+            Notification::create(
+                "One of the atlases was not found!",
+                NotificationIcon::Error
+            )->show();
+            return;
+        }
 
         Notification::create(
             g_atlasSwapEnabled
                 ? fmt::format("Swapped {} <-> {}", g_atlasA, g_atlasB)
-                : "Atlas swap saved (currently OFF)",
+                : "Atlas swap restored / OFF",
             NotificationIcon::Success
         )->show();
 
