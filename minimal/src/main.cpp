@@ -1,5 +1,6 @@
 #include <Geode/Geode.hpp>
 #include <Geode/modify/CCTextInputNode.hpp>
+#include <Geode/modify/CCTextureCache.hpp>
 #include <Geode/modify/EditorPauseLayer.hpp>
 #include <Geode/modify/GJBaseGameLayer.hpp>
 #include <Geode/modify/GameLevelManager.hpp>
@@ -21,14 +22,108 @@ static std::string g_rawInput = "1000";
 static CCTextInputNode* g_activeNumericInput = nullptr;
 static constexpr int kHelperBarTag = 987654;
 
-// Раздельный флаг и ID шрифта, чтобы можно было тестить -1, -3 и любые другие числа
+// Настройки подмены шрифта (.fnt) и текстуры (.png)
 static bool g_fontOverrideEnabled = false;
-static int g_customSystemFont = 61; // 61 = Gold, 62 = Green, 63 = Chat, любые другие (включая < 0) = багмайнинг
+static int g_customSystemFont = 61;
+static std::string g_customPngName = "";
+
+// Глобальный взаимный свап двух атласов (Atlas A <-> Atlas B)
+static bool g_atlasSwapEnabled = false;
+static std::string g_atlasA = "GJ_GameSheet.png";
+static std::string g_atlasB = "GJ_GameSheet02.png";
+static bool g_inAtlasHook = false;
 
 // Настройки выкладывания уровня
 static bool g_overrideUpload = false;
 static int g_customGameVersion = 22;
 static int g_customPassword = 1; // 0 = запрет, 1 = без пароля, 1XXXXXX = пароль XXXXXX
+
+static std::string replaceSubstr(std::string str, const std::string& from, const std::string& to) {
+    if (from.empty()) return str;
+    size_t pos = str.find(from);
+    if (pos != std::string::npos) {
+        str.replace(pos, from.length(), to);
+    }
+    return str;
+}
+
+static std::string stripExtension(const std::string& name) {
+    size_t dot = name.rfind('.');
+    if (dot != std::string::npos) {
+        return name.substr(0, dot);
+    }
+    return name;
+}
+
+// Хук CCTextureCache для взаимной подмены двух атласов во всей игре
+class $modify(GlobalAtlasSwapper, CCTextureCache) {
+    CCTexture2D* addImage(const char* fileimage, bool bLightmap) {
+        if (!g_atlasSwapEnabled || g_inAtlasHook || !fileimage || g_atlasA.empty() || g_atlasB.empty()) {
+            return CCTextureCache::addImage(fileimage, bLightmap);
+        }
+
+        std::string path(fileimage);
+        std::string baseA = stripExtension(g_atlasA);
+        std::string baseB = stripExtension(g_atlasB);
+
+        auto matchesAtlas = [](const std::string& fullPath, const std::string& base) -> bool {
+            size_t pos = fullPath.find(base);
+            if (pos == std::string::npos) return false;
+            size_t after = pos + base.length();
+            if (after >= fullPath.length()) return true;
+            char nextChar = fullPath[after];
+            return (nextChar == '.' || nextChar == '-');
+        };
+
+        std::string swappedPath = path;
+        if (matchesAtlas(path, baseA)) {
+            swappedPath = replaceSubstr(path, baseA, baseB);
+        } else if (matchesAtlas(path, baseB)) {
+            swappedPath = replaceSubstr(path, baseB, baseA);
+        }
+
+        if (swappedPath != path) {
+            g_inAtlasHook = true;
+            auto* tex = CCTextureCache::addImage(swappedPath.c_str(), bLightmap);
+            g_inAtlasHook = false;
+            if (tex) return tex;
+        }
+
+        return CCTextureCache::addImage(fileimage, bLightmap);
+    }
+};
+
+// Перезагрузка атласов в памяти для мгновенного применения свапа без перезапуска игры
+static void applyAtlasSwapLive() {
+    auto* cache = CCTextureCache::sharedTextureCache();
+    auto* frameCache = CCSpriteFrameCache::sharedSpriteFrameCache();
+    if (!cache) return;
+
+    std::string suffixes[] = {".png", "-hd.png", "-uhd.png"};
+    std::string bases[] = {stripExtension(g_atlasA), stripExtension(g_atlasB)};
+
+    for (const auto& base : bases) {
+        if (base.empty()) continue;
+        for (const auto& suf : suffixes) {
+            std::string full = base + suf;
+            cache->removeTextureForKey(full.c_str());
+        }
+    }
+
+    cache->addImage(g_atlasA.c_str(), false);
+    cache->addImage(g_atlasB.c_str(), false);
+
+    if (frameCache) {
+        std::string plistA = stripExtension(g_atlasA) + ".plist";
+        std::string plistB = stripExtension(g_atlasB) + ".plist";
+        if (auto* texA = cache->addImage(g_atlasA.c_str(), false)) {
+            frameCache->addSpriteFramesWithFile(plistA.c_str(), texA);
+        }
+        if (auto* texB = cache->addImage(g_atlasB.c_str(), false)) {
+            frameCache->addSpriteFramesWithFile(plistB.c_str(), texB);
+        }
+    }
+}
 
 class InputHelperHandler : public CCObject {
 public:
@@ -146,13 +241,12 @@ class $modify(GlobalNumericInput, CCTextInputNode) {
     }
 };
 
-// Перехватываем updateLevelFont, чтобы игра НЕ сбрасывала любые нестандартные ID шрифтов (включая < 0 и > 59)
 class $modify(SystemEditorLayer, LevelEditorLayer) {
     void updateLevelFont(int index) {
         if (g_fontOverrideEnabled) {
             index = g_customSystemFont;
         }
-        if (g_fontOverrideEnabled || index < 0 || index > 59) {
+        if (g_fontOverrideEnabled || !g_customPngName.empty() || index < 0 || index > 59) {
             if (m_levelSettings) {
                 m_levelSettings->m_fontIndex = index;
             }
@@ -184,90 +278,251 @@ class $modify(SystemFontManager, GameManager) {
 class $modify(SystemTextObject, TextGameObject) {
     void updateTextObject(std::string text, bool p1) {
         TextGameObject::updateTextObject(text, p1);
+        auto* label = this->getChildByType<CCLabelBMFont>(0);
+        if (!label) return;
+
         if (g_fontOverrideEnabled) {
             const char* fnt = GameManager::get()->getFontFile(g_customSystemFont);
-            // Защита от пустой строки или nullptr, чтобы Cocos2d не падал при отсутствии файла шрифта
             if (fnt && fnt[0] != '\0') {
-                if (auto* label = this->getChildByType<CCLabelBMFont>(0)) {
-                    label->setFntFile(fnt);
-                }
+                label->setFntFile(fnt);
             }
             if (g_customSystemFont == 62) {
                 this->setColor({90, 255, 90});
             }
         }
+
+        if (!g_customPngName.empty()) {
+            if (auto* tex = CCTextureCache::sharedTextureCache()->addImage(g_customPngName.c_str(), false)) {
+                label->setTexture(tex);
+            }
+        }
+    }
+};
+
+// Окно глобального свапа двух атласов (Atlas 1 <-> Atlas 2)
+class AtlasSwapPopup : public geode::Popup {
+protected:
+    TextInput* m_atlasAInput = nullptr;
+    TextInput* m_atlasBInput = nullptr;
+    CCMenuItemToggler* m_toggle = nullptr;
+
+    bool init() override {
+        if (!Popup::init(310.f, 220.f)) return false;
+
+        this->setTitle("2-Atlas Swapper (A <-> B)");
+        auto winSize = m_mainLayer->getContentSize();
+
+        auto labelA = CCLabelBMFont::create("Atlas 1:", "bigFont.fnt");
+        labelA->setScale(0.4f);
+        labelA->setPosition({winSize.width / 2.f - 95.f, winSize.height / 2.f + 48.f});
+        m_mainLayer->addChild(labelA);
+
+        m_atlasAInput = TextInput::create(170.f, "GJ_GameSheet.png");
+        m_atlasAInput->setString(g_atlasA);
+        m_atlasAInput->setPosition({winSize.width / 2.f + 35.f, winSize.height / 2.f + 48.f});
+        m_mainLayer->addChild(m_atlasAInput);
+
+        auto labelB = CCLabelBMFont::create("Atlas 2:", "bigFont.fnt");
+        labelB->setScale(0.4f);
+        labelB->setPosition({winSize.width / 2.f - 95.f, winSize.height / 2.f + 10.f});
+        m_mainLayer->addChild(labelB);
+
+        m_atlasBInput = TextInput::create(170.f, "GJ_GameSheet02.png");
+        m_atlasBInput->setString(g_atlasB);
+        m_atlasBInput->setPosition({winSize.width / 2.f + 35.f, winSize.height / 2.f + 10.f});
+        m_mainLayer->addChild(m_atlasBInput);
+
+        auto presetSpr = ButtonSprite::create("GS1 <-> GS2", "bigFont.fnt", "GJ_button_04.png", 0.45f);
+        auto presetBtn = CCMenuItemSpriteExtra::create(presetSpr, this, menu_selector(AtlasSwapPopup::onPresetGS12));
+        presetBtn->setPosition({winSize.width / 2.f - 75.f, winSize.height / 2.f - 30.f});
+
+        m_toggle = CCMenuItemToggler::createWithStandardSprites(
+            this,
+            menu_selector(AtlasSwapPopup::onToggle),
+            0.75f
+        );
+        m_toggle->toggle(g_atlasSwapEnabled);
+        m_toggle->setPosition({winSize.width / 2.f + 25.f, winSize.height / 2.f - 30.f});
+
+        auto toggleLabel = CCLabelBMFont::create("Swap Active", "bigFont.fnt");
+        toggleLabel->setScale(0.38f);
+        toggleLabel->setPosition({winSize.width / 2.f + 85.f, winSize.height / 2.f - 30.f});
+        m_mainLayer->addChild(toggleLabel);
+
+        auto applySpr = ButtonSprite::create("Apply & Reload", "goldFont.fnt", "GJ_button_01.png", 0.65f);
+        auto applyBtn = CCMenuItemSpriteExtra::create(applySpr, this, menu_selector(AtlasSwapPopup::onApply));
+        applyBtn->setPosition({winSize.width / 2.f, 26.f});
+
+        auto menu = CCMenu::create();
+        menu->setPosition({0.f, 0.f});
+        menu->addChild(presetBtn);
+        menu->addChild(m_toggle);
+        menu->addChild(applyBtn);
+        m_mainLayer->addChild(menu);
+
+        return true;
+    }
+
+    void onPresetGS12(CCObject*) {
+        m_atlasAInput->setString("GJ_GameSheet.png");
+        m_atlasBInput->setString("GJ_GameSheet02.png");
+    }
+
+    void onToggle(CCObject*) {
+        g_atlasSwapEnabled = !g_atlasSwapEnabled;
+    }
+
+    void onApply(CCObject*) {
+        g_atlasA = m_atlasAInput->getString();
+        g_atlasB = m_atlasBInput->getString();
+
+        applyAtlasSwapLive();
+
+        Notification::create(
+            g_atlasSwapEnabled
+                ? fmt::format("Swapped {} <-> {}", g_atlasA, g_atlasB)
+                : "Atlas swap saved (currently OFF)",
+            NotificationIcon::Success
+        )->show();
+
+        this->onClose(nullptr);
+    }
+
+public:
+    static AtlasSwapPopup* create() {
+        auto ret = new AtlasSwapPopup();
+        if (ret->init()) {
+            ret->autorelease();
+            return ret;
+        }
+        delete ret;
+        return nullptr;
     }
 };
 
 class CustomFontPopup : public geode::Popup {
 protected:
     TextInput* m_fontInput = nullptr;
+    TextInput* m_pngInput = nullptr;
 
     bool init() override {
-        if (!Popup::init(290.f, 185.f)) return false;
+        if (!Popup::init(310.f, 235.f)) return false;
 
-        this->setTitle("Custom Font ID");
+        this->setTitle("Font & PNG Glitcher");
         auto winSize = m_mainLayer->getContentSize();
 
         auto menu = CCMenu::create();
         menu->setPosition({0.f, 0.f});
 
-        // Быстрые кнопки для 61, 62, 63
-        auto spr61 = ButtonSprite::create("61: Gold", "goldFont.fnt", "GJ_button_01.png", 0.55f);
+        auto spr61 = ButtonSprite::create("61: Gold", "goldFont.fnt", "GJ_button_01.png", 0.52f);
         auto btn61 = CCMenuItemSpriteExtra::create(spr61, this, menu_selector(CustomFontPopup::onPickFont));
         btn61->setTag(61);
-        btn61->setPosition({winSize.width / 2.f - 85.f, winSize.height / 2.f + 25.f});
+        btn61->setPosition({winSize.width / 2.f - 90.f, winSize.height / 2.f + 55.f});
 
-        auto spr62 = ButtonSprite::create("62: Green", "bigFont.fnt", "GJ_button_01.png", 0.55f);
+        auto spr62 = ButtonSprite::create("62: Green", "bigFont.fnt", "GJ_button_01.png", 0.52f);
         spr62->setColor({90, 255, 90});
         auto btn62 = CCMenuItemSpriteExtra::create(spr62, this, menu_selector(CustomFontPopup::onPickFont));
         btn62->setTag(62);
-        btn62->setPosition({winSize.width / 2.f, winSize.height / 2.f + 25.f});
+        btn62->setPosition({winSize.width / 2.f, winSize.height / 2.f + 55.f});
 
-        auto spr63 = ButtonSprite::create("63: Chat", "chatFont.fnt", "GJ_button_01.png", 0.65f);
+        auto spr63 = ButtonSprite::create("63: Chat", "chatFont.fnt", "GJ_button_01.png", 0.62f);
         auto btn63 = CCMenuItemSpriteExtra::create(spr63, this, menu_selector(CustomFontPopup::onPickFont));
         btn63->setTag(63);
-        btn63->setPosition({winSize.width / 2.f + 85.f, winSize.height / 2.f + 25.f});
+        btn63->setPosition({winSize.width / 2.f + 90.f, winSize.height / 2.f + 55.f});
 
-        // Поле ручного ввода любого ID шрифта (включая -1, -3 и др.)
-        m_fontInput = TextInput::create(120.f, "Any Font ID");
+        m_fontInput = TextInput::create(145.f, "Font ID (-3, 61...)");
         m_fontInput->setFilter("0123456789-");
         m_fontInput->setString(numToString(g_customSystemFont));
-        m_fontInput->setPosition({winSize.width / 2.f - 45.f, winSize.height / 2.f - 22.f});
+        m_fontInput->setPosition({winSize.width / 2.f - 45.f, winSize.height / 2.f + 12.f});
         m_mainLayer->addChild(m_fontInput);
 
-        auto applySpr = ButtonSprite::create("Set", "goldFont.fnt", "GJ_button_01.png", 0.65f);
+        auto applySpr = ButtonSprite::create("Set ID", "goldFont.fnt", "GJ_button_01.png", 0.58f);
         auto applyBtn = CCMenuItemSpriteExtra::create(applySpr, this, menu_selector(CustomFontPopup::onApplyCustomID));
-        applyBtn->setPosition({winSize.width / 2.f + 55.f, winSize.height / 2.f - 22.f});
+        applyBtn->setPosition({winSize.width / 2.f + 75.f, winSize.height / 2.f + 12.f});
 
-        // Кнопка сброса перехвата
-        auto resetSpr = ButtonSprite::create("Reset", "bigFont.fnt", "GJ_button_06.png", 0.55f);
+        m_pngInput = TextInput::create(145.f, "PNG (e.g. GJ_GameSheet.png)");
+        m_pngInput->setString(g_customPngName);
+        m_pngInput->setPosition({winSize.width / 2.f - 45.f, winSize.height / 2.f - 28.f});
+        m_mainLayer->addChild(m_pngInput);
+
+        auto pngSpr = ButtonSprite::create("Set PNG", "goldFont.fnt", "GJ_button_01.png", 0.55f);
+        auto pngBtn = CCMenuItemSpriteExtra::create(pngSpr, this, menu_selector(CustomFontPopup::onApplyPng));
+        pngBtn->setPosition({winSize.width / 2.f + 75.f, winSize.height / 2.f - 28.f});
+
+        auto sheet1Spr = ButtonSprite::create("GameSheet", "bigFont.fnt", "GJ_button_04.png", 0.42f);
+        auto sheet1Btn = CCMenuItemSpriteExtra::create(sheet1Spr, this, menu_selector(CustomFontPopup::onPresetGameSheet));
+        sheet1Btn->setPosition({winSize.width / 2.f - 95.f, winSize.height / 2.f - 66.f});
+
+        auto goldPngSpr = ButtonSprite::create("goldFont.png", "bigFont.fnt", "GJ_button_04.png", 0.42f);
+        auto goldPngBtn = CCMenuItemSpriteExtra::create(goldPngSpr, this, menu_selector(CustomFontPopup::onPresetGoldPng));
+        goldPngBtn->setPosition({winSize.width / 2.f, winSize.height / 2.f - 66.f});
+
+        auto chatPngSpr = ButtonSprite::create("chatFont.png", "bigFont.fnt", "GJ_button_04.png", 0.42f);
+        auto chatPngBtn = CCMenuItemSpriteExtra::create(chatPngSpr, this, menu_selector(CustomFontPopup::onPresetChatPng));
+        chatPngBtn->setPosition({winSize.width / 2.f + 95.f, winSize.height / 2.f - 66.f});
+
+        auto resetSpr = ButtonSprite::create("Reset All", "bigFont.fnt", "GJ_button_06.png", 0.5f);
         auto resetBtn = CCMenuItemSpriteExtra::create(resetSpr, this, menu_selector(CustomFontPopup::onResetFont));
-        resetBtn->setPosition({winSize.width / 2.f, 24.f});
+        resetBtn->setPosition({winSize.width / 2.f, 22.f});
 
         menu->addChild(btn61);
         menu->addChild(btn62);
         menu->addChild(btn63);
         menu->addChild(applyBtn);
+        menu->addChild(pngBtn);
+        menu->addChild(sheet1Btn);
+        menu->addChild(goldPngBtn);
+        menu->addChild(chatPngBtn);
         menu->addChild(resetBtn);
         m_mainLayer->addChild(menu);
 
         return true;
     }
 
+    void refreshEditorTexts() {
+        if (auto* editor = LevelEditorLayer::get()) {
+            int idx = g_fontOverrideEnabled ? g_customSystemFont : (editor->m_levelSettings ? editor->m_levelSettings->m_fontIndex : 0);
+            editor->updateLevelFont(idx);
+        }
+    }
+
     void applyFontID(int fontID) {
         g_fontOverrideEnabled = true;
         g_customSystemFont = fontID;
-
-        if (auto* editor = LevelEditorLayer::get()) {
-            editor->updateLevelFont(fontID);
-        }
+        refreshEditorTexts();
 
         const char* resolved = GameManager::get()->getFontFile(fontID);
         std::string fntName = (resolved && resolved[0] != '\0') ? resolved : "NULL/EMPTY";
 
         Notification::create(
             fmt::format("Font {} -> {}", fontID, fntName),
+            NotificationIcon::Success
+        )->show();
+
+        this->onClose(nullptr);
+    }
+
+    void applyPngTexture(std::string pngName) {
+        g_customPngName = pngName;
+        if (pngName.empty()) {
+            refreshEditorTexts();
+            Notification::create("PNG override cleared", NotificationIcon::Info)->show();
+            this->onClose(nullptr);
+            return;
+        }
+
+        auto* tex = CCTextureCache::sharedTextureCache()->addImage(pngName.c_str(), false);
+        if (!tex) {
+            Notification::create(
+                fmt::format("Texture not found: {}", pngName),
+                NotificationIcon::Error
+            )->show();
+            return;
+        }
+
+        refreshEditorTexts();
+        Notification::create(
+            fmt::format("Applied PNG: {}", pngName),
             NotificationIcon::Success
         )->show();
 
@@ -292,13 +547,33 @@ protected:
         applyFontID(static_cast<int>(parsed));
     }
 
+    void onApplyPng(CCObject*) {
+        applyPngTexture(m_pngInput->getString());
+    }
+
+    void onPresetGameSheet(CCObject*) {
+        m_pngInput->setString("GJ_GameSheet.png");
+        applyPngTexture("GJ_GameSheet.png");
+    }
+
+    void onPresetGoldPng(CCObject*) {
+        m_pngInput->setString("goldFont.png");
+        applyPngTexture("goldFont.png");
+    }
+
+    void onPresetChatPng(CCObject*) {
+        m_pngInput->setString("chatFont.png");
+        applyPngTexture("chatFont.png");
+    }
+
     void onResetFont(CCObject*) {
         g_fontOverrideEnabled = false;
         g_customSystemFont = 0;
+        g_customPngName = "";
         if (auto* editor = LevelEditorLayer::get()) {
             editor->updateLevelFont(0);
         }
-        Notification::create("Font override disabled", NotificationIcon::Info)->show();
+        Notification::create("Font & PNG reset", NotificationIcon::Info)->show();
         this->onClose(nullptr);
     }
 
@@ -314,7 +589,6 @@ public:
     }
 };
 
-// Окно настройки версии игры и пароля при публикации уровня
 class PublishSettingsPopup : public geode::Popup {
 protected:
     TextInput* m_versionInput = nullptr;
@@ -403,7 +677,6 @@ protected:
             if (pass == 0 || pass == 1) {
                 g_customPassword = static_cast<int>(pass);
             } else if (pass >= 1000 && pass <= 999999) {
-                // В GD пароль от 4 до 6 цифр хранится с ведущей единицей: 1XXXXXX
                 g_customPassword = 1000000 + static_cast<int>(pass);
             } else {
                 g_customPassword = static_cast<int>(pass);
@@ -437,7 +710,6 @@ public:
     }
 };
 
-// Перехватываем загрузку уровня на сервер и применяем версию и пароль
 class $modify(CustomUploadManager, GameLevelManager) {
     void uploadLevel(GJGameLevel* level) {
         if (g_overrideUpload && level) {
@@ -452,7 +724,7 @@ class $modify(MyEditorPauseLayer, EditorPauseLayer) {
     bool init(LevelEditorLayer* editor) {
         if (!EditorPauseLayer::init(editor)) return false;
 
-        auto spr = ButtonSprite::create("Fonts 61+", "goldFont.fnt", "GJ_button_01.png", 0.65f);
+        auto spr = ButtonSprite::create("Fonts 61+", "goldFont.fnt", "GJ_button_01.png", 0.6f);
         auto btn = CCMenuItemSpriteExtra::create(
             spr,
             this,
@@ -460,18 +732,27 @@ class $modify(MyEditorPauseLayer, EditorPauseLayer) {
         );
         btn->setPosition({0.f, 0.f});
 
-        auto pubSpr = ButtonSprite::create("Publish", "goldFont.fnt", "GJ_button_01.png", 0.65f);
+        auto pubSpr = ButtonSprite::create("Publish", "goldFont.fnt", "GJ_button_01.png", 0.6f);
         auto pubBtn = CCMenuItemSpriteExtra::create(
             pubSpr,
             this,
             menu_selector(MyEditorPauseLayer::onOpenPublish)
         );
-        pubBtn->setPosition({0.f, 34.f});
+        pubBtn->setPosition({0.f, 32.f});
+
+        auto atlasSpr = ButtonSprite::create("Atlases", "goldFont.fnt", "GJ_button_01.png", 0.6f);
+        auto atlasBtn = CCMenuItemSpriteExtra::create(
+            atlasSpr,
+            this,
+            menu_selector(MyEditorPauseLayer::onOpenAtlases)
+        );
+        atlasBtn->setPosition({0.f, 64.f});
 
         auto menu = CCMenu::create();
-        menu->setPosition({55.f, 40.f});
+        menu->setPosition({55.f, 35.f});
         menu->addChild(btn);
         menu->addChild(pubBtn);
+        menu->addChild(atlasBtn);
         this->addChild(menu, 100);
 
         return true;
@@ -484,9 +765,12 @@ class $modify(MyEditorPauseLayer, EditorPauseLayer) {
     void onOpenPublish(CCObject*) {
         PublishSettingsPopup::create()->show();
     }
+
+    void onOpenAtlases(CCObject*) {
+        AtlasSwapPopup::create()->show();
+    }
 };
 
-// Окно отправки комментария на любой Level ID
 class AnyIDCommentPopup : public geode::Popup {
 protected:
     TextInput* m_idInput = nullptr;
@@ -564,7 +848,6 @@ public:
     }
 };
 
-// Кнопка "Comment" в меню поиска (LevelSearchLayer)
 class $modify(MySearchLayer, LevelSearchLayer) {
     bool init(int type) {
         if (!LevelSearchLayer::init(type)) return false;
